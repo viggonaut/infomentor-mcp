@@ -141,7 +141,7 @@ class Cli:
         publish.add_argument("--child-id", action="append", dest="child_ids")
         publish.add_argument("--redact-file", type=Path, help="Private file of redaction terms")
         publish.add_argument("--group-readable", action="store_true", help="Publish with mode 0640")
-        publish.add_argument("--mail-config", type=Path, help="Deliver changes to your Muse inbox")
+        publish.add_argument("--mail-config", type=Path, help="Deliver changes by email")
         sync = subparsers.add_parser("sync", help="Fetch and record school-data changes as JSON")
         sync.set_defaults(handler=self.sync)
         sync.add_argument("--sources", nargs="+", choices=("news", "calendar"))

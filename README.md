@@ -1,6 +1,6 @@
 # InfoMentor school feed
 
-A fork of [wicol/infomentor-mcp](https://github.com/wicol/infomentor-mcp) for Stockholm guardian accounts. A local publisher reads InfoMentor and writes a filtered snapshot. An offline MCP tool reads that snapshot. The publisher can also deliver the same filtered content as plain text to your Muse inbox.
+A fork of [wicol/infomentor-mcp](https://github.com/wicol/infomentor-mcp) for Stockholm guardian accounts. A local publisher reads InfoMentor and writes a filtered snapshot. An offline MCP tool reads that snapshot. The publisher can also deliver the same filtered content as plain text to Muse Mail or a tagged Gmail address.
 
 ## What the publisher reads
 
@@ -35,9 +35,12 @@ Connect a local stdio MCP client using this command and arguments:
 
 The launcher requires macOS `sandbox-exec` or Linux `bwrap`. It applies a no-network policy and runs the snapshot reader in a clean environment. The sole tool, `read_school_feed`, accepts no parameters. It reports the last check time and marks a snapshot stale when that check is over six hours old. Agent access to the snapshot is independent of permission to run shell or browser tools. Keep InfoMentor credentials outside those tools' reach.
 
-## Muse Mail delivery
+## Email delivery
 
-Ask Muse to provision its `@muse.ai` address, then verify the sender address you control. See [Meta's Muse Mail guide](https://www.meta.com/help/superintelligence/1149305437517250/). Use an SMTP account you control. Save the settings in a private TOML file outside the repository:
+- **Gmail.** Use `yourname+infomentor@gmail.com` for the Gmail account already connected to Muse. Create a Gmail filter matching the tagged recipient, the configured sender, and the subject `InfoMentor school update`. Select **Skip the Inbox (Archive it)** and **Apply the label**. Give Muse the label to query. The filter organizes messages within the mailbox. Muse's Gmail connector permissions apply at the account level. [Gmail aliases and filters](https://support.google.com/mail/answer/22370#zippy=%2Cfilter-using-your-gmail-alias)
+- **Muse Mail.** If the feature is available on your account, ask Muse to provision its `@muse.ai` address and verify your sender address. [Meta's Muse Mail guide](https://www.meta.com/help/superintelligence/1149305437517250/)
+
+Use an SMTP account you control. Save the settings in a private TOML file outside the repository:
 
 ```toml
 host = "smtp.example.com"
@@ -57,7 +60,7 @@ Store the SMTP password or app password in the publisher account's OS keyring. T
   --mail-config /absolute/private/muse-mail.toml
 ```
 
-The mailer targets that single Muse inbox and sends the filtered snapshot as plain text. After reviewing the first result, schedule the same `publish` command with your OS scheduler. An hourly poll is a starting point. Use absolute paths and make Tesseract available in the scheduler's `PATH`. Delivery happens when the visible content changes or after a day without a delivery. A failed InfoMentor check writes a stale marker locally and skips delivery. Muse can use the check time in its latest digest to flag outdated information. A failed SMTP attempt can be retried on the next run.
+The mailer targets the single configured address and sends the filtered snapshot as plain text. After reviewing the first result, schedule the same `publish` command with your OS scheduler. An hourly poll is a starting point. Use absolute paths and make Tesseract available in the scheduler's `PATH`. Delivery happens when the visible content changes or after a day without a delivery. A failed InfoMentor check writes a stale marker locally and skips delivery. Muse can use the check time in its latest digest to flag outdated information. A failed SMTP attempt can be retried on the next run.
 
 ## Revoke access
 

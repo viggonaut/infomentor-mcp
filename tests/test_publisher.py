@@ -245,10 +245,11 @@ def test_network_guard_survives_cookie_reload(httpx_mock):
     assert not httpx_mock.get_requests()
 
 
-def test_muse_delivery_uses_one_address_and_has_only_a_text_body(monkeypatch, tmp_path):
+@pytest.mark.parametrize("recipient", ["my-agent@muse.ai", "reader+infomentor@gmail.com"])
+def test_digest_delivery_uses_one_address_and_only_plain_text(monkeypatch, tmp_path, recipient):
     config = tmp_path / "mail.toml"
     config.write_text('host="mail.example"\nsender="sender@example.com"\n'
-                      'recipient="my-agent@muse.ai"\nusername="sender"\n')
+                      f'recipient="{recipient}"\nusername="sender"\n')
     mail = MuseMail.from_file(config)
     monkeypatch.setattr("infomentor_mcp.app.muse_mail.keyring.get_password", lambda *_: "secret")
     smtp = MagicMock()
@@ -260,9 +261,21 @@ def test_muse_delivery_uses_one_address_and_has_only_a_text_body(monkeypatch, tm
     client = smtp.return_value
     client.login.assert_called_once_with("sender", "secret")
     sent = client.send_message.call_args
-    assert sent.kwargs["to_addrs"] == ["my-agent@muse.ai"]
+    assert sent.kwargs["to_addrs"] == [recipient]
     assert sent.args[0].get_content_type() == "text/plain"
     assert "secret" not in sent.args[0].as_string()
+
+
+@pytest.mark.parametrize("recipient", [
+    "reader@gmail.com", "reader+other@gmail.com", "reader+infomentor@example.com",
+    "reader+infomentor@gmail.com.example.com", "one@muse.ai,two@muse.ai",
+])
+def test_digest_mail_rejects_unscoped_or_multiple_recipients(tmp_path, recipient):
+    config = tmp_path / "mail.toml"
+    config.write_text('host="mail.example"\nsender="sender@example.com"\n'
+                      f'recipient="{recipient}"\nusername="sender"\n')
+    with pytest.raises(ValueError, match="Invalid digest mail"):
+        MuseMail.from_file(config)
 
 
 def test_muse_starttls_failure_stops_before_password_or_data(monkeypatch):

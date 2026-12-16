@@ -1,4 +1,4 @@
-"""One-way, TLS-protected delivery to the user's Muse inbox."""
+"""One-way, TLS-protected delivery to Muse Mail or a tagged Gmail inbox."""
 
 import re
 import smtplib
@@ -13,6 +13,7 @@ import keyring
 from infomentor_mcp.app.digest import render_digest
 
 EMAIL = re.compile(r"[A-Za-z0-9.!_+%-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+GMAIL_DIGEST = re.compile(r"[a-z0-9]+(?:\.[a-z0-9]+)*\+infomentor@gmail\.com", re.I)
 HOST = re.compile(r"[A-Za-z0-9.-]+")
 KEYRING_SERVICE = "infomentor-muse-smtp"
 
@@ -34,20 +35,23 @@ class MuseMail:
             not HOST.fullmatch(mail.host)
             or not EMAIL.fullmatch(mail.sender)
             or not EMAIL.fullmatch(mail.recipient)
-            or mail.recipient.rsplit("@", 1)[-1].lower() != "muse.ai"
+            or (
+                mail.recipient.rsplit("@", 1)[-1].lower() != "muse.ai"
+                and not GMAIL_DIGEST.fullmatch(mail.recipient)
+            )
             or not isinstance(mail.username, str)
             or not mail.username.strip()
             or type(mail.port) is not int
             or not 1 <= mail.port <= 65535
             or type(mail.starttls) is not bool
         ):
-            raise ValueError("Invalid Muse Mail configuration.")
+            raise ValueError("Invalid digest mail configuration.")
         return mail
 
     def send(self, snapshot: dict, fingerprint: str) -> None:
         password = keyring.get_password(KEYRING_SERVICE, f"{self.host}/{self.username}")
         if not password:
-            raise ValueError("The Muse Mail SMTP password is missing from the OS keyring.")
+            raise ValueError("The digest SMTP password is missing from the OS keyring.")
         email = EmailMessage()
         email["From"] = self.sender
         email["To"] = self.recipient

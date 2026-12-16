@@ -47,9 +47,10 @@ serialized and the original selection is restored.
 
 Run the publisher and its credentials in an account inaccessible to the agent.
 The MCP launch command applies an offline OS policy and reads a single configured
-snapshot path. Muse Mail receives the projected text via authenticated SMTP over
-TLS. Images, original documents, attachment links, and raw Hub responses stay on
-the publisher side. Review record excerpts before enabling regular delivery.
+snapshot path. The configured Muse Mail or tagged Gmail address receives the
+projected text via authenticated SMTP over TLS. Images, original documents,
+attachment links, and raw Hub responses stay on the publisher side. Review
+record excerpts before enabling regular delivery.
 The automated redaction cannot guarantee removal of all personal information.
 
 ## Scope
