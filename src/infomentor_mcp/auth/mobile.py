@@ -49,7 +49,7 @@ class MobileAuthorization:
         self.store = store
         self.tokens = MobileCredentialStore(store)
         # Separate transport: no guardian web cookies, no redirect following.
-        self.transport = httpx.Client(follow_redirects=False, timeout=20)
+        self.transport = httpx.Client(follow_redirects=False, timeout=20, trust_env=False)
 
     def __enter__(self) -> MobileAuthorization:
         return self
@@ -171,10 +171,18 @@ class MobileAuthorization:
         credentials = self.tokens.load()
         if credentials is None:
             raise MobileFlowError("No paired mobile credentials exist.")
+        check = None
         if not credentials.revocation_acknowledged:
-            response = self.transport.get(AUTH_ORIGIN + REVOKE_PATH, params={
-                "refreshToken": credentials.refresh_token.get_secret_value(),
-            }, headers=credentials.bearer())
+            response = self._revoke_request(credentials)
+            if response.status_code == 401:
+                # The bearer can expire long before the refresh grant. Persist any rotation
+                # before retrying revocation once with the current credentials.
+                check = self._refresh_request(credentials)
+                if check.status_code == 200:
+                    credentials = self._read_tokens(check, credentials)
+                    self.tokens.save(credentials)
+                    response = self._revoke_request(credentials)
+                    check = None
             if response.status_code not in {200, 204, 400, 401}:
                 raise MobileFlowError(
                     f"Revocation failed (HTTP {response.status_code}); local credentials retained."
@@ -195,7 +203,8 @@ class MobileAuthorization:
         # can also return 400/401 for an already unusable credential. Check that the old
         # refresh token is now rejected. If it unexpectedly rotates, preserve
         # the replacement so the newly granted credential is not stranded.
-        check = self._refresh_request(credentials)
+        if check is None:
+            check = self._refresh_request(credentials)
         if check.status_code == 200:
             self.tokens.save(self._read_tokens(check, credentials))
             raise MobileFlowError("Revoked token still renewed; rotated credentials retained.")
@@ -214,6 +223,11 @@ class MobileAuthorization:
                 f"(HTTP {check.status_code}); credentials retained."
             )
         self.tokens.clear_after_revocation()
+
+    def _revoke_request(self, credentials: MobileCredentials) -> httpx.Response:
+        return self.transport.get(AUTH_ORIGIN + REVOKE_PATH, params={
+            "refreshToken": credentials.refresh_token.get_secret_value(),
+        }, headers=credentials.bearer())
 
     def _await_access_expiry(self, credentials: MobileCredentials) -> None:
         """Wait out the advertised access-token lifetime and require Hub to reject it."""

@@ -1,4 +1,4 @@
-"""Stdio MCP server for InfoMentor reads and explicit childcare updates."""
+"""Upstream tool implementations retained for compatibility. The CLI serves snapshot.py."""
 
 from __future__ import annotations
 
@@ -63,10 +63,6 @@ class McpApp:
             if hasattr(member, "mcp_tool"):
                 server.tool(**member.mcp_tool)(getattr(self, name))
         return server
-
-    async def serve_stdio(self) -> None:
-        """Run the MCP stdio transport. This method intentionally emits no stdout logs."""
-        await self.build().run_stdio_async()
 
     @asynccontextmanager
     async def _lifespan(self, server):

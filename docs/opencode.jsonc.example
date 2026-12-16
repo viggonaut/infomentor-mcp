@@ -4,8 +4,12 @@
     "servers": {
       "infomentor": {
         "type": "local",
-        "command": ["uv", "run", "infomentor-mcp", "serve"],
-        "cwd": "/absolute/path/to/infomentor-mcp",
+        "command": [
+          "/absolute/checkout/.venv/bin/infomentor-mcp",
+          "serve",
+          "--snapshot",
+          "/absolute/output/school.json"
+        ],
         "protocol": "legacy"
       }
     }

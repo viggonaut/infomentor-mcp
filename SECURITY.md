@@ -14,9 +14,6 @@ description of the behaviour. Never include:
 - school records, names, or other personal data
 - raw HTTP bodies or URLs containing query strings
 
-Expect an acknowledgement within a few days. This is a volunteer project and
-no bounty program exists.
-
 ## Credential handling
 
 - Sessions are stored in the OS keyring when available, otherwise in a `0600`
@@ -40,25 +37,20 @@ mobile authorization binding; a fresh login requires resetting tracking state.
 
 ## Read receipts
 
-Childcare schedule retrieval includes comments by default. Hub's comment-read
-endpoint also marks those comments read; this is a verified server-side effect,
-not a separate write request. Use `include_comments=false` to leave them unopened.
-The MCP tool is not annotated read-only because of this effect.
+The publisher reads the notification list, recognizes selected destination IDs,
+and refreshes the news or calendar list as appropriate. Its school-data client
+checks the HTTPS origin, HTTP method and endpoint before each request. Pupil
+selection requests are needed to read the correct child's data. They are
+serialized and the original selection is restored.
 
-## Childcare updates
+## Snapshot and Muse delivery
 
-`set_childcare_schedule` and `set_childcare_comment` can modify school records.
-They are annotated destructive and default to preview (`confirm=false`). Agents
-must inspect the preview and obtain approval for the exact child, dates and changes
-before saving with `confirm=true`. The flag is an agent-facing guard, not a separate
-authorization boundary: any trusted MCP client can set it.
-
-Comment updates replace the guardian text, including another guardian's text.
-Even comment previews mark comments read. Schedule updates preserve comments;
-staff replies are never edited. Explicit-date updates are not atomic, do not lock
-out other clients, and are not automatically retried or rolled back. Read current
-state after an unknown outcome before retrying. Sick-absence reporting, recurring
-series and comment deletion are not exposed.
+Run the publisher and its credentials in an account inaccessible to the agent.
+The MCP launch command applies an offline OS policy and reads a single configured
+snapshot path. Muse Mail receives the projected text via authenticated SMTP over
+TLS. Images, original documents, attachment links, and raw Hub responses stay on
+the publisher side. Review record excerpts before enabling regular delivery.
+The automated redaction cannot guarantee removal of all personal information.
 
 ## Scope
 

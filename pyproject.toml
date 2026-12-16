@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "infomentor-mcp"
 version = "0.1.0"
-description = "Local MCP server for Swedish InfoMentor guardian accounts"
+description = "Read-only Swedish InfoMentor publisher and offline MCP feed"
 readme = "README.md"
 requires-python = ">=3.12"
 license = "MIT"
@@ -24,16 +24,17 @@ classifiers = [
 dependencies = [
   "defusedxml>=0.7,<1",
   "httpx>=0.28,<1",
+  "imagesize>=2.0.1,<3",
   "keyring>=25,<27",
   "mcp>=2,<3",
   "pydantic>=2.10,<3",
-  "pypdf>=6,<7",
+  "pypdf>=6.21.4,<7",
   "qrcode>=8,<9",
 ]
 
 [dependency-groups]
 dev = [
-  "pytest>=8.3,<9",
+  "pytest>=9.0.3,<10",
   "pytest-httpx>=0.35,<1",
   "ruff>=0.9,<1",
 ]
@@ -42,9 +43,9 @@ dev = [
 infomentor-mcp = "infomentor_mcp.app.cli:main"
 
 [project.urls]
-Homepage = "https://github.com/wicol/infomentor-mcp"
-Issues = "https://github.com/wicol/infomentor-mcp/issues"
-Security = "https://github.com/wicol/infomentor-mcp/security"
+Homepage = "https://github.com/viggonaut/infomentor-mcp"
+Issues = "https://github.com/viggonaut/infomentor-mcp/issues"
+Security = "https://github.com/viggonaut/infomentor-mcp/security"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/infomentor_mcp"]

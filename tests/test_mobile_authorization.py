@@ -303,6 +303,27 @@ def test_revocation_preserves_unexpectedly_rotated_tokens(httpx_mock):
         flow.close()
 
 
+def test_revocation_refreshes_an_expired_bearer_once(httpx_mock):
+    store = SessionStore()
+    tokens = MobileCredentialStore(store)
+    tokens.save(MobileCredentials(
+        access_token="stale-access", refresh_token="refresh", device_id="device",
+        binding="binding", children_fingerprint="fingerprint",
+    ))
+    path = AUTH_ORIGIN + REVOKE_PATH
+    httpx_mock.add_response(url=path + "?refreshToken=refresh", status_code=401)
+    httpx_mock.add_response(url=AUTH_ORIGIN + TOKEN_PATH, json={
+        "access_token": "new-access", "refresh_token": "new-refresh", "expires_in": 600,
+    })
+    httpx_mock.add_response(url=path + "?refreshToken=new-refresh", json=True)
+    httpx_mock.add_response(url=AUTH_ORIGIN + TOKEN_PATH, status_code=400,
+                            json={"error": "invalid_grant"})
+    with MobileAuthorization(store) as flow:
+        flow.revoke()
+    assert tokens.load() is None
+    assert httpx_mock.get_requests()[2].headers["Authorization"] == "Bearer new-access"
+
+
 @pytest.mark.parametrize("status,body,removed", [
     (200, "true", True), (204, "", True), (200, "false", False),
     (302, "", False), (401, "", True), (400, "", True),

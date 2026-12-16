@@ -49,6 +49,7 @@ class StockholmBankId:
     def __init__(self) -> None:
         self.client = httpx.AsyncClient(
             follow_redirects=False, timeout=20, headers=USER_AGENT_HEADERS,
+            trust_env=False,
         )
         self.stage = "sso"
         self.diagnostics: list[dict] = []

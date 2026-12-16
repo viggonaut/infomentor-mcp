@@ -1,11 +1,10 @@
 # Experimental Hub mobile authentication
 
 This implementation uses the older **InfoMentor Hub** app protocol.
-Mobile setup is an automatic part of an explicitly requested CLI/MCP login;
-revocation remains a separate, confirmation-gated action.
-Existing bound credentials can restore an expired Hub session on demand through
-the normal MCP/client read path. It never registers push notifications,
-installs an APK, or modifies school records.
+Mobile setup is an automatic part of an explicitly requested terminal login.
+Revocation remains a separate, confirmation-gated action. The publisher uses
+existing bound credentials to restore an expired Hub session on demand. The
+offline MCP reads the snapshot produced by the publisher.
 
 ## Evidence
 
@@ -51,15 +50,12 @@ Normal CLI authentication includes mobile setup automatically:
 uv run infomentor-mcp auth login
 ```
 
-With an MCP client, `auth_start(method)` starts BankID and automatic mobile
-setup; it has no `confirm` parameter. `auth_wait(login_id)` waits for both stages.
-There is no separate `auth_pair` tool or extra pairing confirmation.
-Revocation is `auth_revoke(confirm=true)`,
-equivalent to `auth mobile-revoke --confirm` below. Both require explicit user
-approval for revocation. A school-data read never initiates BankID or a new
-mobile grant. `auth mobile-discover` and `auth mobile-pair --confirm` remain
-low-level CLI diagnostics/recovery commands, not steps needed after normal
-login. Discovery and test commands below are not separate MCP tools.
+Revoke access at the terminal with `auth mobile-revoke --confirm`. The command
+first clears the saved Hub session and then checks that InfoMentor rejects the
+revoked refresh grant. If the access token has expired, revocation can refresh
+it and retry once. The publisher uses existing authorization for every school
+read. `auth mobile-discover` and `auth mobile-pair --confirm` are low-level CLI
+commands for diagnostics and recovery.
 
 When needed, login creates a new app authorization. It generates its **own**
 random UUID and an identifying `InfoMentor MCP` device name. It does not copy

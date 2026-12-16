@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import logging
 from io import BytesIO
-from pathlib import PurePath
+from pathlib import PurePath, PurePosixPath
 from zipfile import ZipFile
 
 import httpx
@@ -13,11 +13,16 @@ from defusedxml import ElementTree
 from pypdf import PdfReader
 
 from infomentor_mcp.errors import AuthenticationExpiredError
+from infomentor_mcp.features.image_text import IMAGE_SUFFIXES, ImageOCR, raster_image
 from infomentor_mcp.hub.transport import HUB_ORIGIN, HubTransport
 from infomentor_mcp.models import Attachment, NewsItem
 
 # Parser diagnostics can contain document fragments; never log school content.
 logging.getLogger("pypdf").setLevel(logging.CRITICAL)
+WORD = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+REL = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
+DRAWING = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
+VML = "{urn:schemas-microsoft-com:vml}"
 
 
 class AttachmentReader:
@@ -34,11 +39,14 @@ class AttachmentReader:
 
     def __init__(
         self, transport: HubTransport, cache: dict[str, Attachment] | None = None,
+        *, ocr: ImageOCR | None = None, allow_pdf: bool = True,
     ) -> None:
         self.transport = transport
         self.cache = {} if cache is None else cache
         self.included: set[str] = set()
         self.remaining = self.MAX_TOTAL_TEXT_CHARS
+        self.ocr = ocr
+        self.allow_pdf = allow_pdf
 
     def enrich(self, items: list[NewsItem]) -> None:
         """Replace available attachments of the currently selected pupil's items with text."""
@@ -68,7 +76,11 @@ class AttachmentReader:
 
     def read(self, news_id: str, attachment: Attachment) -> Attachment:
         result = attachment.model_copy(deep=True)
-        if not (result.name or "").lower().endswith((".pdf", ".docx")):
+        extension = PurePath(result.name or "").suffix.lower()
+        supported = {".docx"} | IMAGE_SUFFIXES
+        if self.allow_pdf:
+            supported.add(".pdf")
+        if extension not in supported:
             result.status = "unsupported_type"
             return result
         # Construct the URL from rediscovered IDs, never accept a caller-supplied URL.
@@ -91,13 +103,15 @@ class AttachmentReader:
                         result.status = "too_large"
                         return result
             result.content_sha256 = hashlib.sha256(content).hexdigest()
-            return self.extract(result, bytes(content))
+            return self.extract(result, bytes(content), ocr=self.ocr)
         except (httpx.HTTPError, ValueError):
             result.status = "fetch_failed"
             return result
 
     @classmethod
-    def extract(cls, attachment: Attachment, content: bytes) -> Attachment:
+    def extract(
+        cls, attachment: Attachment, content: bytes, *, ocr: ImageOCR | None = None,
+    ) -> Attachment:
         result = attachment.model_copy(deep=True)
         try:
             extension = PurePath(result.name or "").suffix.lower()
@@ -127,13 +141,13 @@ class AttachmentReader:
                     if xml.file_size > cls.MAX_FILE_BYTES:
                         result.status = "too_large"
                         return result
-                    root = ElementTree.fromstring(archive.read(xml))
-                ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
-                text = "\n".join(
-                    "".join(node.text or "" for node in paragraph.iter(ns + "t"))
-                    for paragraph in root.iter(ns + "p")
-                ).strip()
-                result.status = "extracted" if text else "no_text"
+                    text, images_unread = cls._docx(archive, xml, ocr)
+                result.status = "ocr_required" if images_unread else (
+                    "extracted" if text else "no_text"
+                )
+            elif extension in IMAGE_SUFFIXES and raster_image(content):
+                text = (ocr(content) if ocr else None) or ""
+                result.status = "extracted" if text else "ocr_required"
             else:
                 result.status = "invalid_format"
                 return result
@@ -143,3 +157,46 @@ class AttachmentReader:
             # Parser errors may include document text or internal archive names.
             result.status = "extraction_failed"
         return result
+
+    @classmethod
+    def _docx(cls, archive, xml, ocr: ImageOCR | None) -> tuple[str, bool]:
+        root = ElementTree.fromstring(archive.read(xml))
+        paragraphs = [
+            "".join(node.text or "" for node in paragraph.iter(WORD + "t"))
+            for paragraph in root.iter(WORD + "p")
+        ]
+        images = {
+            node.get(REL + "embed") for node in root.iter(DRAWING + "blip")
+        } | {node.get(REL + "id") for node in root.iter(VML + "imagedata")}
+        if not images:
+            return "\n".join(paragraphs).strip(), False
+        rels = "word/_rels/document.xml.rels"
+        if ocr is None or rels not in archive.namelist():
+            return "\n".join(paragraphs).strip(), True
+
+        relationships = ElementTree.fromstring(archive.read(rels))
+        unread = False
+        by_id = {node.get("Id"): node for node in relationships}
+        for ref in sorted(images, key=lambda value: value or ""):
+            relationship = by_id.get(ref)
+            if not ref or relationship is None or relationship.get("TargetMode") == "External":
+                unread = True
+                continue
+            target = relationship.get("Target", "")
+            path = PurePosixPath(target.removeprefix("/") if target.startswith("/") else (
+                "word/" + target
+            ))
+            if (
+                path.parts[:2] != ("word", "media") or len(path.parts) != 3
+                or path.suffix.lower() not in IMAGE_SUFFIXES or str(path) not in archive.namelist()
+            ):
+                unread = True
+                continue
+            entry = archive.getinfo(str(path))
+            data = archive.read(entry) if entry.file_size <= cls.MAX_FILE_BYTES else b""
+            text = ocr(data) if raster_image(data) else None
+            if text:
+                paragraphs.append(text[:cls.MAX_TEXT_CHARS + 1])
+            else:
+                unread = True
+        return "\n".join(paragraphs).strip(), unread

@@ -25,7 +25,7 @@ class Notifications:
         with self.hub.pupils.visiting(child_ids) as children:
             for child in children:
                 self.hub.pupils.select(child.id)
-                for notification in self._read_selected(child.id, owners):
+                for notification in self.read_selected(child.id, owners):
                     existing = items.get(notification.id)
                     if existing is None:
                         items[notification.id] = notification
@@ -37,7 +37,7 @@ class Notifications:
             items.values(), key=lambda item: item.order_date or item.sent_at or "", reverse=True
         )
 
-    def _read_selected(self, child_id, owners) -> list[Notification]:
+    def read_selected(self, child_id, owners) -> list[Notification]:
         response = self.hub.transport.post(self.PATH, {})
         try:
             rows = response.json()["notifications"]

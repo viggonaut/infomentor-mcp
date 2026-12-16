@@ -5,14 +5,18 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import sys
 from collections.abc import Sequence
 from datetime import UTC, date, datetime
 from pathlib import Path
 
 import httpx
 
-from infomentor_mcp.app.mcp import McpApp, quiet_http_logging
+from infomentor_mcp.app.mcp import quiet_http_logging
+from infomentor_mcp.app.muse_mail import MuseMail
+from infomentor_mcp.app.publisher import SchoolPublisher
 from infomentor_mcp.app.service import InfoMentorService
+from infomentor_mcp.app.snapshot import launch_offline
 from infomentor_mcp.auth.discovery import MobileDiscovery
 from infomentor_mcp.auth.measurement import MeasurementLog, SessionLifetimeProbe
 from infomentor_mcp.auth.mobile import MobileAuthorization
@@ -109,7 +113,7 @@ class Cli:
         )
         revoke = auth_subparsers.add_parser(
             "mobile-revoke",
-            help="Revoke the experimental refresh token before removing local credentials",
+            help="Stop the publisher and revoke the mobile refresh credential",
         )
         revoke.set_defaults(handler=self.mobile_flow)
         revoke.add_argument("--confirm", action="store_true", required=True)
@@ -128,11 +132,16 @@ class Cli:
             "--log", type=Path, help="New private JSONL log; never overwrites a file",
         )
 
-        serve = subparsers.add_parser("serve", help="Run the MCP server over stdio")
+        serve = subparsers.add_parser("serve", help="Serve a snapshot from an offline MCP")
         serve.set_defaults(handler=self.serve)
-        serve.add_argument("--auth-host", default="127.0.0.1")
-        serve.add_argument("--auth-port", type=int, default=0)
-        serve.add_argument("--auth-public-url")
+        serve.add_argument("--snapshot", type=Path, required=True)
+        publish = subparsers.add_parser("publish", help="Refresh the filtered school snapshot")
+        publish.set_defaults(handler=self.publish)
+        publish.add_argument("--snapshot", type=Path, required=True)
+        publish.add_argument("--child-id", action="append", dest="child_ids")
+        publish.add_argument("--redact-file", type=Path, help="Private file of redaction terms")
+        publish.add_argument("--group-readable", action="store_true", help="Publish with mode 0640")
+        publish.add_argument("--mail-config", type=Path, help="Deliver changes to your Muse inbox")
         sync = subparsers.add_parser("sync", help="Fetch and record school-data changes as JSON")
         sync.set_defaults(handler=self.sync)
         sync.add_argument("--sources", nargs="+", choices=("news", "calendar"))
@@ -162,9 +171,32 @@ class Cli:
         return parser
 
     def serve(self, args: argparse.Namespace) -> int:
-        options = WebQrOptions(args.auth_host, args.auth_port, args.auth_public_url)
-        asyncio.run(McpApp(InfoMentorService(self.store), options).serve_stdio())
-        return 0
+        try:
+            launch_offline(args.snapshot)
+        except (ValueError, OSError):
+            print(
+                "Cannot start the offline MCP. Check the absolute path and OS sandbox.",
+                file=sys.stderr,
+            )
+        return 1
+
+    def publish(self, args: argparse.Namespace) -> int:
+        try:
+            mail = MuseMail.from_file(args.mail_config) if args.mail_config else None
+            terms = args.redact_file.read_text().splitlines() if args.redact_file else []
+            publisher = SchoolPublisher(
+                self.store, args.snapshot, child_ids=args.child_ids, redact=terms,
+                group_readable=args.group_readable,
+            )
+            return self._print_json(publisher.publish(mail))
+        except AuthenticationExpiredError:
+            print("InfoMentor sign-in required. Run infomentor-mcp auth login at the terminal.")
+        except SessionLockTimeout:
+            print("Publisher busy. Retry after the other operation finishes.")
+        except Exception:
+            # Responses from providers and credential backends can contain private values.
+            print("Publish or delivery failed. Check InfoMentor status and delivery settings.")
+        return 1
 
     def sync(self, args: argparse.Namespace) -> int:
         return self._print_json(InfoMentorService(self.store).sync_changes(
@@ -280,10 +312,11 @@ class Cli:
                         )
                     )
                 else:
+                    self.store.clear()
                     authorization.revoke()
                     print(
                         "Refresh credential rejected after revocation check; "
-                        "local mobile credentials removed."
+                        "local web session and mobile credentials removed."
                     )
             return 0
         except MobileFlowError as error:

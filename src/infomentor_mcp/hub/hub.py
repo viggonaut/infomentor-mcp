@@ -28,10 +28,13 @@ class Hub:
     and restores the selection it found.
     """
 
-    def __init__(self, store: SessionStore, renewer: SessionRenewer | None = None) -> None:
+    def __init__(
+        self, store: SessionStore, renewer: SessionRenewer | None = None, *,
+        transport: HubTransport | None = None,
+    ) -> None:
         self.store = store
         self.renewer = renewer
-        self.transport = HubTransport()
+        self.transport = transport if transport is not None else HubTransport()
         self.pupils = PupilSwitcher(self.transport)
 
     def __enter__(self) -> Hub:

@@ -15,6 +15,12 @@ htmlcov/
 *.db
 secrets/
 /private/
+school.json
+publisher.json
+session.json
+mobile-credentials.json
+muse-mail.toml
+redact.txt
 .DS_Store
 .idea/
 .vscode/

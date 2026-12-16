@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from urllib.parse import urljoin, urlparse
@@ -43,9 +44,13 @@ class HubTransport:
 
     VERIFY_PATH = "/timetable/timetable/appData"
 
-    def __init__(self, session: AuthSession | None = None) -> None:
+    def __init__(
+        self, session: AuthSession | None = None, *,
+        request_guard: Callable[[httpx.Request], None] | None = None,
+    ) -> None:
         self.client: httpx.Client | None = None
         self.mobile_binding: str | None = None
+        self.request_guard = request_guard
         self.reset(session or AuthSession())
 
     def __enter__(self) -> HubTransport:
@@ -60,6 +65,8 @@ class HubTransport:
         previous = self.client
         self.client = httpx.Client(
             follow_redirects=False, headers=USER_AGENT_HEADERS, timeout=httpx.Timeout(20.0),
+            trust_env=False,
+            event_hooks={"request": [self.request_guard]} if self.request_guard else None,
         )
         session.apply_to(self.client)
         self.mobile_binding = session.mobile_binding
