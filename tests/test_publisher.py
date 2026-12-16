@@ -257,12 +257,25 @@ def test_muse_delivery_uses_one_address_and_has_only_a_text_body(monkeypatch, tm
         "checked_at": "2026-12-16T13:00:00+01:00", "status": "current",
         "events": [], "notices": [], "attention": [],
     }, "test")
-    client = smtp.return_value.__enter__.return_value
+    client = smtp.return_value
     client.login.assert_called_once_with("sender", "secret")
     sent = client.send_message.call_args
     assert sent.kwargs["to_addrs"] == ["my-agent@muse.ai"]
     assert sent.args[0].get_content_type() == "text/plain"
     assert "secret" not in sent.args[0].as_string()
+
+
+def test_muse_starttls_failure_stops_before_password_or_data(monkeypatch):
+    mail = MuseMail("mail.example", "sender@example.com", "agent@muse.ai", "sender", 587, True)
+    monkeypatch.setattr("infomentor_mcp.app.muse_mail.keyring.get_password", lambda *_: "secret")
+    connection = MagicMock()
+    connection.starttls.side_effect = OSError("TLS negotiation failed")
+    monkeypatch.setattr("infomentor_mcp.app.muse_mail.smtplib.SMTP", lambda *a, **k: connection)
+    with pytest.raises(OSError):
+        mail.send({"checked_at": "2026-12-16T13:00:00+01:00", "status": "current",
+                   "events": [], "notices": [], "attention": []}, "test")
+    connection.login.assert_not_called()
+    connection.send_message.assert_not_called()
 
 
 def test_manual_revoke_clears_the_web_session(store, monkeypatch):

@@ -37,7 +37,7 @@ The launcher requires macOS `sandbox-exec` or Linux `bwrap`. It applies a no-net
 
 ## Muse Mail delivery
 
-Ask Muse to provision its `@muse.ai` address, then verify the sender address you control. See [Meta's Muse Mail guide](https://www.meta.com/help/superintelligence/1149305437517250/). Use an SMTP account you control that supports TLS on connect. Save the settings in a private TOML file outside the repository:
+Ask Muse to provision its `@muse.ai` address, then verify the sender address you control. See [Meta's Muse Mail guide](https://www.meta.com/help/superintelligence/1149305437517250/). Use an SMTP account you control. Save the settings in a private TOML file outside the repository:
 
 ```toml
 host = "smtp.example.com"
@@ -46,6 +46,8 @@ sender = "you@example.com"
 username = "you@example.com"
 recipient = "your-agent@muse.ai"
 ```
+
+The default is TLS on connect. For an SMTP provider that uses STARTTLS, set `starttls = true` and use the provider's submission port, typically `587`. Authentication and delivery require successful TLS negotiation.
 
 Store the SMTP password or app password in the publisher account's OS keyring. The command prompts for it locally:
 

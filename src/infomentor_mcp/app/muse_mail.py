@@ -24,6 +24,7 @@ class MuseMail:
     recipient: str
     username: str
     port: int = 465
+    starttls: bool = False
 
     @classmethod
     def from_file(cls, path: Path) -> "MuseMail":
@@ -38,6 +39,7 @@ class MuseMail:
             or not mail.username.strip()
             or type(mail.port) is not int
             or not 1 <= mail.port <= 65535
+            or type(mail.starttls) is not bool
         ):
             raise ValueError("Invalid Muse Mail configuration.")
         return mail
@@ -54,8 +56,14 @@ class MuseMail:
         sender_domain = self.sender.rsplit("@", 1)[1]
         email["Message-ID"] = f"<infomentor-{day}-{fingerprint[:20]}@{sender_domain}>"
         email.set_content(render_digest(snapshot))
-        with smtplib.SMTP_SSL(
-            self.host, self.port, timeout=20, context=ssl.create_default_context(),
-        ) as connection:
+        context = ssl.create_default_context()
+        connection = (
+            smtplib.SMTP(self.host, self.port, timeout=20)
+            if self.starttls
+            else smtplib.SMTP_SSL(self.host, self.port, timeout=20, context=context)
+        )
+        with connection:
+            if self.starttls:
+                connection.starttls(context=context)
             connection.login(self.username, password)
             connection.send_message(email, from_addr=self.sender, to_addrs=[self.recipient])
