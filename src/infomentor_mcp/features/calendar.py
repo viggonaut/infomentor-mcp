@@ -26,7 +26,8 @@ class Calendar:
     def read_selected(self, child_id: str, period: DateRange) -> list[CalendarEntry]:
         """The calendar of the pupil currently selected in Hub."""
         response = self.hub.transport.post(self.PATH, {
-            "startDate": period.start.isoformat(), "endDate": period.end.isoformat(),
+            "startDate": period.start.isoformat().replace("-", "/"),
+            "endDate": period.end.isoformat().replace("-", "/"),
         })
         try:
             rows = response.json()

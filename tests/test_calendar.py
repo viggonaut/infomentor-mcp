@@ -36,7 +36,7 @@ def test_calendar_merges_sorts_filters_and_restores(fake_hub, hub, child_ids):
     assert fake_hub.selected == "second"
     for request in fake_hub.requests(PATH):
         assert json.loads(request.content) == {
-            "startDate": START.isoformat(), "endDate": END.isoformat(),
+            "startDate": "2026/10/22", "endDate": "2026/10/30",
         }
 
 
