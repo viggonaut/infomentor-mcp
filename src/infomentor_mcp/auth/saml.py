@@ -12,7 +12,7 @@ from urllib.parse import urlparse
 import httpx
 
 from infomentor_mcp.errors import InfoMentorError
-from infomentor_mcp.hub.transport import HubTransport, validate_auth_url
+from infomentor_mcp.hub.transport import HUB_ORIGIN, HubTransport, validate_auth_url
 
 SSO_LOGIN_URL = "https://sso.infomentor.se/login.ashx?idp=stockholm_par"
 MAX_HOPS = 12
@@ -71,6 +71,10 @@ class SamlFlow:
                 raise InfoMentorError("SAML redirect had no destination.")
             return "GET", validate_auth_url(location, str(response.url)), None
         response.raise_for_status()
+        # The Hub home page belongs to the application, not the identity provider.
+        # Callers still verify the session with a protected Hub read.
+        if response.url.copy_with(query=None, fragment=None) == httpx.URL(HUB_ORIGIN + "/"):
+            return None
         page = LoginPage(response.text)
         form = page.form_with("SAMLResponse", "SAMLRequest")
         if form is None and "login in progress" in response.text.lower() and page.forms:

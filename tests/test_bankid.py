@@ -118,7 +118,11 @@ def test_async_saml_follows_interstitial_and_verifies_before_returning_cookies(h
         status_code=302,
         headers={"location": "/", "set-cookie": "IMHome=synthetic-cookie; Path=/; Secure"},
     )
-    httpx_mock.add_response(url="https://hub.infomentor.se/", text="<html>Hub</html>")
+    httpx_mock.add_response(
+        url="https://hub.infomentor.se/",
+        text='<html>Hub<form action="https://outside.example/" method="post">'
+        '<input name="SAMLRequest" value="unrelated-app-form"></form></html>',
+    )
     httpx_mock.add_response(
         url="https://hub.infomentor.se/timetable/timetable/appData", json={"items": []}
     )
@@ -136,8 +140,9 @@ def test_async_saml_follows_interstitial_and_verifies_before_returning_cookies(h
     asyncio.run(scenario())
 
 
-def test_async_saml_refuses_unverified_session(httpx_mock):
-    httpx_mock.add_response(url=GATEWAY, text="<html>Finished</html>")
+@pytest.mark.parametrize("landing", [GATEWAY, "https://hub.infomentor.se/?landing=1"])
+def test_async_saml_refuses_unverified_session(httpx_mock, landing):
+    httpx_mock.add_response(url=landing, text="<html>Finished</html>")
     httpx_mock.add_response(
         url="https://hub.infomentor.se/timetable/timetable/appData", json={},
     )
@@ -146,7 +151,7 @@ def test_async_saml_refuses_unverified_session(httpx_mock):
         protocol = StockholmBankId()
         try:
             with pytest.raises(InfoMentorError, match="verification"):
-                await protocol.finish(BankIdOrder(GATEWAY, "synthetic-order"))
+                await protocol.finish(BankIdOrder(landing, "synthetic-order"))
         finally:
             await protocol.close()
 
