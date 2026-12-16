@@ -12,6 +12,7 @@ import httpx
 
 from infomentor_mcp.auth.saml import MAX_HOPS, SSO_LOGIN_URL, LoginPage, SamlFlow
 from infomentor_mcp.errors import InfoMentorError
+from infomentor_mcp.hub.cookies import WebCookies
 from infomentor_mcp.hub.transport import (
     HUB_ORIGIN,
     USER_AGENT_HEADERS,
@@ -51,6 +52,8 @@ class StockholmBankId:
             follow_redirects=False, timeout=20, headers=USER_AGENT_HEADERS,
             trust_env=False,
         )
+        self.cookies = WebCookies()
+        self.cookies.attach(self.client)
         self.stage = "sso"
         self.diagnostics: list[dict] = []
 
@@ -180,4 +183,4 @@ class StockholmBankId:
             raise InfoMentorError(
                 "New session did not pass the read-only Hub verification."
             ) from None
-        return AuthSession.from_client(self.client)
+        return AuthSession.from_cookies(self.cookies)

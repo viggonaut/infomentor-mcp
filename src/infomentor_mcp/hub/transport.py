@@ -10,6 +10,7 @@ from urllib.parse import urljoin, urlparse
 import httpx
 
 from infomentor_mcp.errors import AuthenticationExpiredError, InfoMentorError, UnsafeRedirectError
+from infomentor_mcp.hub.cookies import WebCookies
 from infomentor_mcp.models import STOCKHOLM
 from infomentor_mcp.storage.session import AuthSession
 
@@ -68,7 +69,9 @@ class HubTransport:
             trust_env=False,
             event_hooks={"request": [self.request_guard]} if self.request_guard else None,
         )
-        session.apply_to(self.client)
+        self.cookies = WebCookies()
+        self.cookies.attach(self.client)
+        session.restore_cookies(self.cookies)
         self.mobile_binding = session.mobile_binding
         if previous is not None:
             previous.close()
@@ -78,16 +81,17 @@ class HubTransport:
         def jar(cookies):
             return sorted(
                 (cookie.domain, cookie.path, cookie.name, cookie.value, cookie.secure,
-                 cookie.expires) for cookie in cookies
+                 cookie.expires, bool(cookie.domain) if cookie.domain_specified is None
+                 else cookie.domain_specified) for cookie in cookies
             )
 
         return (
-            jar(session.cookies) == jar(self.client.cookies.jar)
+            jar(session.cookies) == jar(self.cookies.jar)
             and session.mobile_binding == self.mobile_binding
         )
 
     def session(self) -> AuthSession:
-        session = AuthSession.from_client(self.client)
+        session = AuthSession.from_cookies(self.cookies)
         session.mobile_binding = self.mobile_binding
         return session
 

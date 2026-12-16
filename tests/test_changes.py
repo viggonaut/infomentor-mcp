@@ -240,11 +240,12 @@ def test_request_pacing_applies_to_each_http_request(tracking_hub, tracker, monk
     monkeypatch.setattr("infomentor_mcp.changes.tracker.time.sleep", sleeps.append)
     monkeypatch.setattr("infomentor_mcp.changes.tracker.time.monotonic", lambda: 10)
     tracking_hub.route(NEWS, lambda request, child: {"items": []})
+    hook_count = len(tracker.hub.transport.client.event_hooks["request"])
     tracker.collect(["news"], ["one"], *DAYS, request_delay_seconds=0.5)
     requests = tracking_hub.httpx_mock.get_requests()
     assert len(requests) > 2
     assert sleeps == [0.5] * (len(requests) - 1)
-    assert not tracker.hub.transport.client.event_hooks["request"]
+    assert len(tracker.hub.transport.client.event_hooks["request"]) == hook_count
 
 
 def test_mcp_change_delivery_does_not_need_a_live_session(tmp_path):

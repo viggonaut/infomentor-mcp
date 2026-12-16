@@ -65,8 +65,8 @@ def test_read_reloads_latest_cookies_under_lock_and_persists_rotation(store):
         store.save(AuthSession.from_client(http))
 
         def read_and_rotate():
-            value = hub.transport.client.cookies.get("IMHome")
-            hub.transport.client.cookies.set("IMHome", "rotated", domain="hub.infomentor.se")
+            value = hub.transport.cookies.get("IMHome")
+            hub.transport.cookies.set("IMHome", "rotated", domain="hub.infomentor.se")
             return value
 
         assert hub.run(read_and_rotate) == "latest"
@@ -85,7 +85,7 @@ def test_read_reloads_changed_cookie_attributes_even_when_value_is_unchanged(sto
         session.cookies[0].secure = True
         session.cookies[0].expires = int(time()) + 3600
         store.save(session)
-        cookie = hub.run(lambda: next(iter(hub.transport.client.cookies.jar)))
+        cookie = hub.run(lambda: next(iter(hub.transport.cookies.jar)))
     assert cookie.secure is True and cookie.expires == session.cookies[0].expires
 
 

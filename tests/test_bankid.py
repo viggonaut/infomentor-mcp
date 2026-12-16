@@ -1,10 +1,13 @@
 import asyncio
 
+import httpx
 import pytest
 
 from infomentor_mcp.auth.bankid import BankIdOrder, StockholmBankId
 from infomentor_mcp.auth.saml import SSO_LOGIN_URL, LoginPage
 from infomentor_mcp.errors import InfoMentorError, UnsafeRedirectError
+from infomentor_mcp.hub.transport import HubTransport
+from infomentor_mcp.storage.session import AuthSession
 
 GATEWAY = "https://login003.stockholm.se/auth"
 
@@ -94,7 +97,10 @@ def test_async_auth_rejects_external_redirect_before_contact(httpx_mock):
     assert len(httpx_mock.get_requests()) == 1
 
 
-def test_async_saml_follows_interstitial_and_verifies_before_returning_cookies(httpx_mock):
+@pytest.mark.parametrize("cookie_value", [b"gr\xf6n", b"gr\xc3\xb6n"])
+def test_async_saml_follows_interstitial_and_verifies_before_returning_cookies(
+    httpx_mock, cookie_value,
+):
     httpx_mock.add_response(
         url=GATEWAY,
         text='<form action="https://sso.infomentor.se/login.ashx">'
@@ -116,28 +122,40 @@ def test_async_saml_follows_interstitial_and_verifies_before_returning_cookies(h
     httpx_mock.add_response(
         url="https://hub.infomentor.se/Authentication/Authentication/LoginCallback",
         status_code=302,
-        headers={"location": "/", "set-cookie": "IMHome=synthetic-cookie; Path=/; Secure"},
+        headers={"Location": "/"},
     )
     httpx_mock.add_response(
         url="https://hub.infomentor.se/",
-        text='<html>Hub<form action="https://outside.example/" method="post">'
-        '<input name="SAMLRequest" value="unrelated-app-form"></form></html>',
+        headers=[(b"Set-Cookie", b"IMHome=" + cookie_value + b"; Secure; Path=/")],
+        text="<html>Hub</html>",
     )
-    httpx_mock.add_response(
-        url="https://hub.infomentor.se/timetable/timetable/appData", json={"items": []}
+
+    def verified_read(request: httpx.Request) -> httpx.Response:
+        assert (b"cookie", b"IMHome=" + cookie_value) in [
+            (key.lower(), value) for key, value in request.headers.raw
+        ]
+        return httpx.Response(200, json={"items": []})
+
+    httpx_mock.add_callback(
+        verified_read, url="https://hub.infomentor.se/timetable/timetable/appData",
+        is_reusable=True,
     )
 
     async def scenario():
         protocol = StockholmBankId()
         try:
             session = await protocol.finish(BankIdOrder(GATEWAY, "synthetic-order"))
-            assert any(cookie.name == "IMHome" for cookie in session.cookies)
+            cookie, = session.cookies
+            assert cookie.name == "IMHome" and cookie.domain_specified is False
             assert "secret" not in str(protocol.diagnostics)
             assert "synthetic-cookie" not in str(protocol.diagnostics)
+            return session
         finally:
             await protocol.close()
 
-    asyncio.run(scenario())
+    session = asyncio.run(scenario())
+    with HubTransport(AuthSession.model_validate_json(session.model_dump_json())) as hub:
+        assert hub.verify_authenticated_read() == 200
 
 
 @pytest.mark.parametrize("landing", [GATEWAY, "https://hub.infomentor.se/?landing=1"])

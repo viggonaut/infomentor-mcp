@@ -26,6 +26,7 @@ class StoredCookie(BaseModel):
     path: str = "/"
     expires: int | None = None
     secure: bool = True
+    domain_specified: bool | None = None
 
 
 class AuthSession(BaseModel):
@@ -37,6 +38,10 @@ class AuthSession(BaseModel):
 
     @classmethod
     def from_client(cls, client: httpx.Client | httpx.AsyncClient) -> AuthSession:
+        return cls.from_cookies(client.cookies)
+
+    @classmethod
+    def from_cookies(cls, jar: httpx.Cookies) -> AuthSession:
         cookies = [
             StoredCookie(
                 name=cookie.name,
@@ -45,18 +50,25 @@ class AuthSession(BaseModel):
                 path=cookie.path,
                 expires=cookie.expires,
                 secure=cookie.secure,
+                domain_specified=None if cookie.domain_specified else False,
             )
-            for cookie in client.cookies.jar
+            for cookie in jar.jar
         ]
         return cls(cookies=cookies)
 
     def apply_to(self, client: httpx.Client | httpx.AsyncClient) -> None:
-        client.cookies.clear()
+        self.restore_cookies(client.cookies)
+
+    def restore_cookies(self, jar: httpx.Cookies) -> None:
+        jar.clear()
         for cookie in self.cookies:
-            client.cookies.jar.set_cookie(Cookie(
+            domain_specified = cookie.domain_specified
+            if domain_specified is None:
+                domain_specified = bool(cookie.domain)
+            jar.jar.set_cookie(Cookie(
                 version=0, name=cookie.name, value=cookie.value,
                 port=None, port_specified=False,
-                domain=cookie.domain, domain_specified=bool(cookie.domain),
+                domain=cookie.domain, domain_specified=domain_specified,
                 domain_initial_dot=cookie.domain.startswith("."),
                 path=cookie.path, path_specified=bool(cookie.path),
                 secure=cookie.secure, expires=cookie.expires, discard=cookie.expires is None,
