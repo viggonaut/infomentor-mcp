@@ -17,7 +17,7 @@ import keyring.errors
 from infomentor_mcp.app.digest import DigestFilter, content_fingerprint, elapsed
 from infomentor_mcp.app.muse_mail import MuseMail
 from infomentor_mcp.auth.renewal import Renewal
-from infomentor_mcp.errors import AuthenticationExpiredError, InfoMentorError
+from infomentor_mcp.errors import AuthenticationExpiredError, HubReadRedirected, InfoMentorError
 from infomentor_mcp.features.attachments import AttachmentReader
 from infomentor_mcp.features.calendar import Calendar
 from infomentor_mcp.features.image_text import image_text
@@ -205,10 +205,12 @@ class SchoolPublisher:
                 state["notices"], state["news_ids"] = self._news(
                     hub, news, children, filters, news_targets,
                 )
-            if full or "calendar" in sources:
-                state["events"], state["calendar_ids"] = self._events(
+            if full or "calendar" in sources or previous.get("calendar_incomplete"):
+                events, calendar_ids, incomplete = self._events(
                     hub, calendar, children, filters, period,
                 )
+                state.update(events=events, calendar_ids=calendar_ids,
+                             calendar_incomplete=incomplete)
             if full:
                 state["reconciled_at"] = now.isoformat()
             attention = self._attention(recent, state)
@@ -238,6 +240,8 @@ class SchoolPublisher:
             attention.append(f"{len(unmatched)} updates refer to items outside the current feed.")
         if other:
             attention.append(f"{len(other)} notifications need attention in InfoMentor.")
+        if state.get("calendar_incomplete"):
+            attention.append("Calendar coverage is incomplete. Confirm dates in InfoMentor.")
         return attention
 
     @staticmethod
@@ -270,11 +274,21 @@ class SchoolPublisher:
     @staticmethod
     def _events(
         hub, calendar, children, filters, period,
-    ) -> tuple[list[dict], dict[str, list[str]]]:
+    ) -> tuple[list[dict], dict[str, list[str]], bool]:
         entries, available = {}, {}
         for child in children:
             hub.pupils.select(child.id)
-            items = calendar.read_selected(child.id, period)
+            try:
+                items = calendar.read_selected(child.id, period)
+            except HubReadRedirected as error:
+                if not error.redirected_within_hub:
+                    raise
+                # The authenticated homepage confirms this pupil's session still works.
+                # A session failure here propagates to Hub's usual renewal and retry.
+                home = hub.transport.get_page("/")
+                if not hub.pupils.same_name(child.name, hub.pupils.selected_name(home)):
+                    raise
+                continue
             available[child.id] = [item.id for item in items]
             for item in items:
                 entries.setdefault(item.id, item)
@@ -283,4 +297,4 @@ class SchoolPublisher:
         return [filters.event(item) for item in upcoming], {
             child_id: [item_id for item_id in ids if item_id in visible_ids]
             for child_id, ids in available.items()
-        }
+        }, len(available) != len(children)

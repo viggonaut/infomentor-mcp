@@ -9,7 +9,12 @@ from urllib.parse import urljoin, urlparse
 
 import httpx
 
-from infomentor_mcp.errors import AuthenticationExpiredError, InfoMentorError, UnsafeRedirectError
+from infomentor_mcp.errors import (
+    AuthenticationExpiredError,
+    HubReadRedirected,
+    InfoMentorError,
+    UnsafeRedirectError,
+)
 from infomentor_mcp.hub.cookies import WebCookies
 from infomentor_mcp.models import STOCKHOLM
 from infomentor_mcp.storage.session import AuthSession
@@ -133,11 +138,10 @@ class HubTransport:
         if response.is_redirect:
             location = response.headers.get("location", "")
             redirect = urlparse(urljoin(str(response.url), location))
-            raise AuthenticationExpiredError(
-                "InfoMentor session verification was redirected "
-                f"(HTTP {response.status_code}, host: {redirect.hostname or 'missing'}, "
-                f"path: {redirect.path or '/'}).",
-                http_status=response.status_code,
+            raise HubReadRedirected(
+                response.status_code,
+                redirected_within_hub=bool(location) and redirect.scheme == "https"
+                and redirect.netloc == "hub.infomentor.se",
             )
         if response.status_code == 403:
             raise InfoMentorError(

@@ -178,6 +178,43 @@ def test_failed_check_marks_snapshot_stale_and_suppresses_mail(store, fake_hub, 
     mail.send.assert_not_called()
 
 
+def test_calendar_redirect_preserves_news_and_retries_missing_calendar(store, fake_hub, tmp_path):
+    path = snapshot_file(tmp_path, store)
+    unavailable = True
+    redirect = "/CalendarUnavailable?private=redirect-data"
+    when = datetime.now(STOCKHOLM).date().isoformat()
+
+    def calendar_response(request, child):
+        if unavailable and child == "first":
+            return httpx.Response(302, headers={"Location": redirect})
+        return [{
+            "id": child, "title": "Calendar item", "startDateFull": f"{when}T10:00:00",
+            "endDateFull": f"{when}T11:00:00", "isAllDayEvent": False,
+        }]
+
+    fake_hub.route(Notifications.PATH, lambda request, child: {"notifications": []})
+    fake_hub.route(News.PATH, lambda request, child: {"items": [{"id": 7, "title": "School news"}]})
+    fake_hub.route(Calendar.PATH, calendar_response)
+    publisher = SchoolPublisher(store, path)
+    mail = MagicMock(recipient="test@muse.ai")
+
+    assert publisher.publish(mail)["sent"]
+    digest = read_snapshot(path)
+    assert len(digest["events"]) == 1
+    assert digest["notices"][0]["title"] == "School news"
+    assert digest["attention"] == ["Calendar coverage is incomplete. Confirm dates in InfoMentor."]
+    assert not fake_hub.requests("/CalendarUnavailable")
+    assert "redirect-data" not in str(mail.send.call_args)
+
+    unavailable = False
+    assert publisher.publish(mail)["sent"]
+    digest = read_snapshot(path)
+    assert len(digest["events"]) == 2
+    assert digest["attention"] == []
+    assert fake_hub.read_by(News.PATH) == ["second", "first"]
+    assert fake_hub.selected == "second"
+
+
 def test_publisher_recovers_a_single_expired_session(store, fake_hub, tmp_path, monkeypatch):
     path = snapshot_file(tmp_path, store)
     fake_hub.expired = True

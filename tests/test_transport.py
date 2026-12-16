@@ -1,6 +1,11 @@
 import pytest
 
-from infomentor_mcp.errors import AuthenticationExpiredError, InfoMentorError, UnsafeRedirectError
+from infomentor_mcp.errors import (
+    AuthenticationExpiredError,
+    HubReadRedirected,
+    InfoMentorError,
+    UnsafeRedirectError,
+)
 from infomentor_mcp.hub.transport import HubTransport, validate_auth_url
 
 
@@ -53,11 +58,12 @@ def test_hub_login_redirect_is_expired_session(httpx_mock) -> None:
         method="POST",
         url="https://hub.infomentor.se/Communication/News/GetNewsList",
         status_code=302,
-        headers={"location": "https://sso.infomentor.se/login.ashx"},
+        headers={"location": "https://sso.infomentor.se/login.ashx?secret=private"},
     )
     client = HubTransport()
-    with pytest.raises(
-        AuthenticationExpiredError, match="host: sso.infomentor.se, path: /login.ashx"
-    ):
+    with pytest.raises(HubReadRedirected, match="redirected") as failure:
         client.post("/Communication/News/GetNewsList", {})
+    assert not failure.value.redirected_within_hub
+    assert "private" not in str(failure.value)
+    assert len(httpx_mock.get_requests()) == 1
     client.close()

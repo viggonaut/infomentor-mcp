@@ -6,6 +6,7 @@ A fork of [wicol/infomentor-mcp](https://github.com/wicol/infomentor-mcp) for St
 
 - It polls notifications without marking them read. News and calendar references trigger a refresh through the corresponding Hub list endpoint. Unknown references remain in InfoMentor and appear as a count in the digest.
 - It reconciles both lists every six hours to pick up changes without notifications. The snapshot contains up to 20 news posts and 120 events in the next 61 Stockholm calendar dates. The digest shows when the publisher last checked InfoMentor.
+- If a calendar request redirects within Hub while the pupil's session still works, the digest flags incomplete calendar coverage and retries on the next check.
 - It extracts paragraphs and tables from DOCX and runs local OCR on supported images, including images embedded in DOCX. OCR needs Tesseract with Swedish and English language data. Unsupported, unreadable, or truncated attachments are flagged for review in InfoMentor.
 - It exports titles, dates, limited event and news excerpts, and generic attention flags. It drops raw Hub payloads, notification details and destination links, child IDs, and original attachments. Obvious links, linked children's name components, emails, phone numbers, and Swedish identity numbers are redacted. Review the first snapshot and use an extra redaction file for names or terms specific to your family. Text filters can miss personal information.
 

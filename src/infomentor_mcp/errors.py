@@ -51,6 +51,14 @@ class AuthenticationExpiredError(InfoMentorError):
     code = "authentication_required"
 
 
+class HubReadRedirected(AuthenticationExpiredError):
+    """A Hub read redirected before returning its expected response."""
+
+    def __init__(self, http_status: int, *, redirected_within_hub: bool) -> None:
+        super().__init__("InfoMentor redirected a read request.", http_status=http_status)
+        self.redirected_within_hub = redirected_within_hub
+
+
 class UnexpectedInfoMentorResponse(InfoMentorError):
     """Hub responded successfully but not in the documented shape."""
 
