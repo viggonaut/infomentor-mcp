@@ -142,6 +142,18 @@ class Cli:
         publish.add_argument("--redact-file", type=Path, help="Private file of redaction terms")
         publish.add_argument("--group-readable", action="store_true", help="Publish with mode 0640")
         publish.add_argument("--mail-config", type=Path, help="Deliver changes by email")
+        publish.add_argument(
+            "--backfill-start", type=date.fromisoformat,
+            help="Backfill weekly letters from YYYY-MM-DD",
+        )
+        publish.add_argument(
+            "--no-contacts", action="store_false", dest="include_contacts", default=True,
+            help="Skip monthly Contacts (classlist) lookup refresh",
+        )
+        publish.add_argument(
+            "--refresh-baseline", action="store_true",
+            help="Force a full backfill/contacts refresh and deliver one updated baseline digest",
+        )
         sync = subparsers.add_parser("sync", help="Fetch and record school-data changes as JSON")
         sync.set_defaults(handler=self.sync)
         sync.add_argument("--sources", nargs="+", choices=("news", "calendar"))
@@ -187,8 +199,12 @@ class Cli:
             publisher = SchoolPublisher(
                 self.store, args.snapshot, child_ids=args.child_ids, redact=terms,
                 group_readable=args.group_readable,
+                backfill_start=args.backfill_start,
+                include_contacts=args.include_contacts,
             )
-            return self._print_json(publisher.publish(mail))
+            return self._print_json(
+                publisher.publish(mail, refresh_baseline=args.refresh_baseline)
+            )
         except AuthenticationExpiredError:
             print("InfoMentor sign-in required. Run infomentor-mcp auth login at the terminal.")
         except SessionLockTimeout:

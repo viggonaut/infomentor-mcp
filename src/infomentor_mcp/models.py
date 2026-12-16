@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from datetime import date as Date
+from pathlib import PurePath
 from typing import Any, ClassVar
 from urllib.parse import parse_qs, urlsplit
 from zoneinfo import ZoneInfo
@@ -14,6 +16,8 @@ from pydantic import BaseModel, Field
 from infomentor_mcp.errors import InvalidInput, UnexpectedInfoMentorResponse
 
 STOCKHOLM = ZoneInfo("Europe/Stockholm")
+ALLOWED_ATTACHMENT_MODULES = frozenset({"NewsItem", "Calendar"})
+SAFE_FILE_TYPE = re.compile(r"^[A-Za-z0-9]{1,8}$")
 
 
 def stockholm_datetime(value: object) -> datetime:
@@ -84,13 +88,25 @@ class Attachment(BaseModel):
         return self.id is not None and self.status in self.SETTLED_STATUSES
 
     @classmethod
-    def list_from_hub(cls, news_id: str, raw: object) -> list[Attachment]:
-        """Accept only Hub's own download references for this news item."""
+    def list_from_hub(
+        cls, connection_id: str, raw: object, *, module_type: str = "NewsItem",
+    ) -> list[Attachment]:
+        """Accept only Hub's own download references for this item."""
+        if module_type not in ALLOWED_ATTACHMENT_MODULES:
+            raise ValueError("Unsupported attachment module type")
         attachments = []
         for item in raw if isinstance(raw, list) else []:
             if not isinstance(item, dict):
                 continue
             name = item.get("title") if isinstance(item.get("title"), str) else None
+            file_type = item.get("fileType") if isinstance(item.get("fileType"), str) else None
+            if (
+                name and not PurePath(name).suffix
+                and file_type and SAFE_FILE_TYPE.fullmatch(file_type.lstrip("."))
+            ):
+                name = f"{name}.{file_type.lstrip('.').lower()}"
+            elif not name and file_type and SAFE_FILE_TYPE.fullmatch(file_type.lstrip(".")):
+                name = f"attachment.{file_type.lstrip('.').lower()}"
             attachment = cls(id=None, name=name, status="invalid_reference")
             try:
                 url = urlsplit(item.get("url", ""))
@@ -102,8 +118,8 @@ class Attachment(BaseModel):
                     or url.netloc not in {"", "hub.infomentor.se"}
                     or url.fragment or not url.path.startswith(prefix)
                     or not resource_id.isascii() or not resource_id.isdecimal()
-                    or query != {"api": ["IM2"], "ModuleType": ["NewsItem"],
-                                 "ConnectionId": [news_id]}
+                    or query != {"api": ["IM2"], "ModuleType": [module_type],
+                                 "ConnectionId": [connection_id]}
                 ):
                     raise ValueError("Invalid attachment reference")
                 attachment.id, attachment.status = resource_id, "available"
@@ -189,6 +205,7 @@ class CalendarEntry(BaseModel):
     all_day: bool
     timezone: str = "Europe/Stockholm"
     has_attachments: bool = False
+    attachments: list[Attachment] = Field(default_factory=list)
     source_type: str = "calendar"
     source_reference: str = "/calendarv2/calendarv2/getentries"
     retrieved_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
@@ -364,3 +381,92 @@ class ChildcareDay(BaseModel):
             raise UnexpectedInfoMentorResponse(
                 "Childcare day had invalid dates, times or flags; values withheld."
             ) from None
+
+
+class SchoolContact(BaseModel):
+    """An institutional school/staff contact entry from Hub's classlist module."""
+
+    group: str
+    name: str
+    email: str | None = None
+    phone: str | None = None
+
+
+class ParentContact(BaseModel):
+    """A classmate's parent contact shared via Hub's classlist GetPupil endpoint."""
+
+    name: str | None = None
+    relation: str | None = None
+    mobile: str | None = None
+    phone: str | None = None
+    address: str | None = None
+    can_email: bool = False
+
+
+class ClassmateContact(BaseModel):
+    """A classmate entry with any parent contact details shared in InfoMentor."""
+
+    class_name: str
+    pupil: str
+    parents: list[ParentContact] = Field(default_factory=list)
+
+
+class ContactsDirectory(BaseModel):
+    """Lookup context for classes, teachers, school contacts, and shared classmate parents."""
+
+    classes: list[str] = Field(default_factory=list)
+    school_contacts: list[SchoolContact] = Field(default_factory=list)
+    teachers: list[str] = Field(default_factory=list)
+    classmates: list[ClassmateContact] = Field(default_factory=list)
+
+    @classmethod
+    def from_hub(cls, payload: object) -> ContactsDirectory:
+        if not isinstance(payload, dict) or not isinstance(payload.get("groupConfig"), list):
+            raise UnexpectedInfoMentorResponse("Contacts response did not contain groupConfig.")
+        classes: set[str] = set()
+        teachers: set[str] = set()
+        school_contacts: list[SchoolContact] = []
+        seen_contacts: set[tuple[str, str, str | None, str | None]] = set()
+        for group in payload["groupConfig"]:
+            if not isinstance(group, dict):
+                continue
+            title = _string_or_none(group.get("title"))
+            title = " ".join(title.split()) if title else ""
+            is_staff_group = group.get("isStaffGroup") is True
+            is_tutor_group = group.get("id") == -1
+            items = group.get("items") if isinstance(group.get("items"), list) else []
+            if is_staff_group:
+                group_label = title or "School contacts"
+                for item in items:
+                    if not isinstance(item, dict):
+                        continue
+                    name = _string_or_none(item.get("name"))
+                    name = " ".join(name.split()) if name else ""
+                    if not name:
+                        continue
+                    email = _string_or_none(item.get("email"))
+                    email = email.strip() or None if email else None
+                    phone = _string_or_none(item.get("phone"))
+                    phone = " ".join(phone.split()) or None if phone else None
+                    key = (group_label, name, email, phone)
+                    if key not in seen_contacts:
+                        seen_contacts.add(key)
+                        school_contacts.append(
+                            SchoolContact(group=group_label, name=name, email=email, phone=phone)
+                        )
+            elif is_tutor_group:
+                for item in items:
+                    if not isinstance(item, dict):
+                        continue
+                    name = _string_or_none(item.get("name"))
+                    name = " ".join(name.split()) if name else ""
+                    if name:
+                        teachers.add(name)
+            elif title:
+                classes.add(title)
+        school_contacts.sort(key=lambda item: (item.group.casefold(), item.name.casefold()))
+        return cls(
+            classes=sorted(classes, key=str.casefold),
+            school_contacts=school_contacts,
+            teachers=sorted(teachers, key=str.casefold),
+        )

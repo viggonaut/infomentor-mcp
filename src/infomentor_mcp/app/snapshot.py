@@ -55,8 +55,12 @@ def read_snapshot(path):
         raise ValueError
 
     snapshot = json.loads(data)
-    keys = {"published_at", "checked_at", "status", "events", "notices", "attention"}
-    if not isinstance(snapshot, dict) or snapshot.keys() != keys:
+    required_keys = {"published_at", "checked_at", "status", "events", "notices", "attention"}
+    optional_keys = {"weekly_letters", "contacts", "contacts_changes"}
+    if (
+        not isinstance(snapshot, dict)
+        or not (required_keys <= snapshot.keys() <= required_keys | optional_keys)
+    ):
         raise ValueError
     timestamp(snapshot["published_at"])
     if snapshot["status"] not in ("current", "stale"):
@@ -95,6 +99,103 @@ def read_snapshot(path):
             date.fromisoformat(notice["date"])
         if not isinstance(notice["text"], str) or type(notice["attachment_review"]) is not bool:
             raise TypeError
+    if "weekly_letters" in snapshot:
+        letters = snapshot["weekly_letters"]
+        if not isinstance(letters, list):
+            raise TypeError
+        for letter in letters:
+            required_letter = {"title", "date", "week", "text", "attachment_review", "change"}
+            optional_letter = {"source", "source_url"}
+            if (
+                not isinstance(letter, dict)
+                or not (required_letter <= letter.keys() <= required_letter | optional_letter)
+            ):
+                raise ValueError
+            title(letter["title"])
+            date.fromisoformat(letter["date"])
+            if type(letter["week"]) is not int or not 1 <= letter["week"] <= 53:
+                raise ValueError
+            if (
+                not isinstance(letter["text"], str)
+                or type(letter["attachment_review"]) is not bool
+            ):
+                raise TypeError
+            if letter["change"] not in {"new", "revised", "current"}:
+                raise ValueError
+            if "source" in letter and letter["source"] is not None:
+                if (
+                    not isinstance(letter["source"], str)
+                    or len(letter["source"]) > 400
+                    or not letter["source"].isprintable()
+                ):
+                    raise ValueError
+            if "source_url" in letter and letter["source_url"] is not None:
+                url = letter["source_url"]
+                if (
+                    not isinstance(url, str)
+                    or len(url) > 300
+                    or not url.startswith("https://hub.infomentor.se/#/")
+                    or not url.isprintable()
+                ):
+                    raise ValueError
+    if "contacts" in snapshot:
+        contacts = snapshot["contacts"]
+        required_contacts = {"updated_at", "classes", "school_contacts", "teachers"}
+        optional_contacts = {"classmates"}
+        if (
+            not isinstance(contacts, dict)
+            or not (required_contacts <= contacts.keys() <= required_contacts | optional_contacts)
+        ):
+            raise ValueError
+        timestamp(contacts["updated_at"])
+        if not all(
+            isinstance(contacts[key], list) for key in ("classes", "school_contacts", "teachers")
+        ):
+            raise TypeError
+        for item in contacts["classes"]:
+            title(item)
+        for item in contacts["teachers"]:
+            title(item)
+        for contact in contacts["school_contacts"]:
+            if not isinstance(contact, dict) or contact.keys() != {
+                "group", "name", "email", "phone",
+            }:
+                raise ValueError
+            title(contact["group"])
+            title(contact["name"])
+            for field in ("email", "phone"):
+                value = contact[field]
+                if value is not None:
+                    title(value)
+        if "classmates" in contacts:
+            if not isinstance(contacts["classmates"], list):
+                raise TypeError
+            for mate in contacts["classmates"]:
+                if not isinstance(mate, dict) or mate.keys() != {
+                    "class_name", "pupil", "parents",
+                }:
+                    raise ValueError
+                title(mate["class_name"])
+                title(mate["pupil"])
+                if not isinstance(mate["parents"], list):
+                    raise TypeError
+                for parent in mate["parents"]:
+                    if not isinstance(parent, dict) or parent.keys() != {
+                        "name", "relation", "mobile", "phone", "address", "can_email",
+                    }:
+                        raise ValueError
+                    if type(parent["can_email"]) is not bool:
+                        raise TypeError
+                    for field in ("name", "relation", "mobile", "phone", "address"):
+                        value = parent[field]
+                        if value is not None:
+                            title(value)
+    if "contacts_changes" in snapshot:
+        changes = snapshot["contacts_changes"]
+        if not isinstance(changes, list):
+            raise TypeError
+        for line in changes:
+            title(line)
     return snapshot
 
 

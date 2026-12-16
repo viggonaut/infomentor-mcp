@@ -2,7 +2,7 @@ import base64
 import json
 import subprocess
 import sys
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from io import BytesIO
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -10,14 +10,18 @@ from zipfile import ZipFile
 
 import httpx
 import pytest
+from pypdf import PdfWriter
+from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
 from infomentor_mcp.app.cli import Cli
+from infomentor_mcp.app.digest import render_digest
 from infomentor_mcp.app.muse_mail import MuseMail
 from infomentor_mcp.app.publisher import SchoolPublisher, notification_target
 from infomentor_mcp.app.snapshot import read_snapshot
 from infomentor_mcp.errors import AuthenticationExpiredError, UnsafeRedirectError
 from infomentor_mcp.features.attachments import AttachmentReader
 from infomentor_mcp.features.calendar import Calendar
+from infomentor_mcp.features.contacts import Contacts
 from infomentor_mcp.features.image_text import image_text
 from infomentor_mcp.features.news import News
 from infomentor_mcp.features.notifications import Notifications
@@ -101,6 +105,7 @@ def test_publisher_fetches_notified_content_only_and_filters_the_digest(
     })
     fake_hub.route(News.PATH, lambda request, child: {"items": [notice]})
     fake_hub.route(Calendar.PATH, lambda request, child: [])
+    fake_hub.route(Contacts.PATH, lambda request, child: {"groupConfig": []})
     fake_hub.route(DOWNLOAD, lambda request, child: httpx.Response(200, content=embedded_docx),
                    method="GET")
     monkeypatch.setattr("infomentor_mcp.app.publisher.image_text", lambda _: "Flyer says 09:00")
@@ -142,6 +147,7 @@ def test_calendar_notification_and_background_reconcile(store, fake_hub, tmp_pat
     title = "Study day"
     fake_hub.route(Notifications.PATH, lambda request, child: {"notifications": notifications})
     fake_hub.route(News.PATH, lambda request, child: {"items": []})
+    fake_hub.route(Contacts.PATH, lambda request, child: {"groupConfig": []})
     fake_hub.route(Calendar.PATH, lambda request, child: [{
         "id": 42, "title": title, "startDateFull": f"{when}T00:00:00",
         "endDateFull": f"{when}T23:59:59", "isAllDayEvent": True,
@@ -195,6 +201,7 @@ def test_calendar_redirect_preserves_news_and_retries_missing_calendar(store, fa
     fake_hub.route(Notifications.PATH, lambda request, child: {"notifications": []})
     fake_hub.route(News.PATH, lambda request, child: {"items": [{"id": 7, "title": "School news"}]})
     fake_hub.route(Calendar.PATH, calendar_response)
+    fake_hub.route(Contacts.PATH, lambda request, child: {"groupConfig": []})
     publisher = SchoolPublisher(store, path)
     mail = MagicMock(recipient="test@muse.ai")
 
@@ -221,6 +228,7 @@ def test_publisher_recovers_a_single_expired_session(store, fake_hub, tmp_path, 
     fake_hub.route(Notifications.PATH, lambda request, child: {"notifications": []})
     fake_hub.route(News.PATH, lambda request, child: {"items": []})
     fake_hub.route(Calendar.PATH, lambda request, child: [])
+    fake_hub.route(Contacts.PATH, lambda request, child: {"groupConfig": []})
 
     def renew(current):
         fake_hub.expired = False
@@ -276,10 +284,353 @@ def test_network_guard_survives_cookie_reload(httpx_mock):
         with pytest.raises(UnsafeRedirectError):
             scoped.post("/TimeRegistration/TimeRegistration/GetComments/", {})
         with pytest.raises(UnsafeRedirectError):
+            scoped.post("/ClassList/classlist/sendemail", {})
+        with pytest.raises(UnsafeRedirectError):
+            scoped.post("/resources/upload/uploadfile", {})
+        with pytest.raises(UnsafeRedirectError):
             scoped.client.get("https://external.test/")
         with pytest.raises(UnsafeRedirectError):
             scoped.client.get("https://hub.infomentor.se" + DOWNLOAD + "?other=secret")
+        with pytest.raises(UnsafeRedirectError):
+            scoped.client.get(
+                "https://hub.infomentor.se" + DOWNLOAD
+                + "?api=IM2&ModuleType=Other&ConnectionId=42"
+            )
     assert not httpx_mock.get_requests()
+
+
+def make_pdf(text: str) -> bytes:
+    writer = PdfWriter()
+    writer.add_blank_page(width=200, height=200)
+    page = writer.pages[0]
+    page[NameObject("/Resources")] = DictionaryObject({
+        NameObject("/Font"): DictionaryObject({
+            NameObject("/F1"): DictionaryObject({
+                NameObject("/Type"): NameObject("/Font"),
+                NameObject("/Subtype"): NameObject("/Type1"),
+                NameObject("/BaseFont"): NameObject("/Helvetica"),
+            })
+        })
+    })
+    stream = DecodedStreamObject()
+    escaped = text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+    stream.set_data(f"BT /F1 12 Tf 10 50 Td ({escaped}) Tj ET".encode("latin-1"))
+    page[NameObject("/Contents")] = stream
+    output = BytesIO()
+    writer.write(output)
+    return output.getvalue()
+
+
+def test_weekly_letter_backfill_pdf_extraction_revisions_and_no_false_calendar_warning(
+    store, fake_hub, tmp_path,
+):
+    path = snapshot_file(tmp_path, store)
+    today = datetime.now(STOCKHOLM).date()
+    backfill_day = date(2026, 11, 27)
+    recent_day = today
+
+    original_page = fake_hub.page
+
+    def tiled_page():
+        base = original_page()
+        if fake_hub.selected == "first":
+            tiles = '{"codeName":"communication"},{"codeName":"classlist"}'
+        else:
+            tiles = (
+                '{"codeName":"calendarv2"},{"codeName":"communication"},'
+                '{"codeName":"classlist"}'
+            )
+        return base + f"<script>IMHome.home.init({{apps:[{tiles}]}});</script>"
+
+    fake_hub.page = tiled_page
+
+    pdf_v1 = make_pdf(
+        "Veckobrev v48 Ada https://secret.test/x 19900101-1234 "
+        "mentor@edu.stockholm.se 08-508 123 45 Bring skates Friday"
+    )
+    pdf_v2 = make_pdf("Veckobrev updated Bring helmet Monday")
+    pdf_recent = make_pdf("Veckobrev current week Lucia rehearsal")
+    recent_attachment_id = "902"
+    recent_pdf = pdf_recent
+    downloads: list[str] = []
+
+    def calendar_entries(request, child):
+        if child == "first":
+            return httpx.Response(302, headers={"Location": "/Home/Index"})
+        body = json.loads(request.content)
+        start = date.fromisoformat(body["startDate"].replace("/", "-"))
+        end = date.fromisoformat(body["endDate"].replace("/", "-"))
+        rows = []
+        if start <= backfill_day <= end:
+            rows.append({
+                "id": 501, "title": "Veckobrev v.48",
+                "startDateFull": f"{backfill_day.isoformat()}T08:00:00",
+                "endDateFull": f"{backfill_day.isoformat()}T09:00:00",
+                "isAllDayEvent": False, "hasAttachments": True,
+                "text": "<p>See attached PDF.</p>",
+            })
+        if start <= recent_day <= end:
+            rows.append({
+                "id": 502, "title": "Veckobrev denna vecka",
+                "startDateFull": f"{recent_day.isoformat()}T08:00:00",
+                "endDateFull": f"{recent_day.isoformat()}T09:00:00",
+                "isAllDayEvent": False, "hasAttachments": True,
+                "text": "",
+            })
+        return rows
+
+    def calendar_attachments(request, child):
+        event_id = json.loads(request.content)["id"]
+        if event_id == 501:
+            return [{
+                "fileType": "pdf", "title": "Veckobrev_v48.pdf",
+                "url": (
+                    "/Resources/Resource/Download/901"
+                    "?api=IM2&ModuleType=Calendar&ConnectionId=501"
+                ),
+            }]
+        if event_id == 502:
+            return [{
+                "fileType": "pdf", "title": "Veckobrev_now.pdf",
+                "url": (
+                    f"/Resources/Resource/Download/{recent_attachment_id}"
+                    "?api=IM2&ModuleType=Calendar&ConnectionId=502"
+                ),
+            }]
+        return []
+
+    def download(request, child):
+        res_id = request.url.path.rsplit("/", 1)[1]
+        downloads.append(res_id)
+        if res_id == "901":
+            return httpx.Response(200, content=pdf_v1)
+        return httpx.Response(200, content=recent_pdf)
+
+    fake_hub.route(Notifications.PATH, lambda request, child: {"notifications": []})
+    fake_hub.route(News.PATH, lambda request, child: {"items": []})
+    fake_hub.route(Calendar.PATH, calendar_entries)
+    fake_hub.route(Calendar.ATTACHMENTS_PATH, calendar_attachments)
+    fake_hub.route(Contacts.PATH, lambda request, child: {"groupConfig": []})
+    fake_hub.route("/Resources/Resource/Download/901", download, method="GET")
+    fake_hub.route("/Resources/Resource/Download/902", download, method="GET")
+    fake_hub.route("/Resources/Resource/Download/903", download, method="GET")
+
+    mail = MagicMock(recipient="reader+infomentor@gmail.com")
+    publisher = SchoolPublisher(store, path, backfill_start=date(2026, 11, 1))
+
+    # Initial backfill fetches both letters, extracts PDFs, redacts names/URLs, no false warning.
+    assert publisher.publish(mail)["sent"]
+    feed = read_snapshot(path)
+    assert feed["attention"] == []
+    assert len(feed["weekly_letters"]) == 2
+    assert feed["weekly_letters"][0]["date"] == "2026-11-27"
+    assert feed["weekly_letters"][0]["week"] == 48
+    assert "Veckobrev_v48.pdf" in feed["weekly_letters"][0]["source"]
+    assert feed["weekly_letters"][0]["source_url"] == (
+        "https://hub.infomentor.se/#/calendarv2/whole_week"
+        "?selectedWeek=48&selectedYear=2026&eventId=501"
+    )
+    assert "Bring skates Friday" in feed["weekly_letters"][0]["text"]
+    assert "mentor@edu.stockholm.se" in feed["weekly_letters"][0]["text"]
+    assert "08-508 123 45" in feed["weekly_letters"][0]["text"]
+    assert "Ada" not in feed["weekly_letters"][0]["text"]
+    assert "secret.test" not in feed["weekly_letters"][0]["text"]
+    assert "19900101-1234" not in feed["weekly_letters"][0]["text"]
+    assert feed["weekly_letters"][0]["attachment_review"] is False
+    assert feed["events"] == []
+    assert downloads == ["901", "902"]
+    initial_digest = render_digest(mail.send.call_args.args[0])
+    assert "[NEW]" in initial_digest and "Bring skates Friday" in initial_digest
+
+    # Unchanged run is deduplicated and does not re-download cached settled PDFs.
+    state = json.loads(publisher.state_path.read_text())
+    state["reconciled_at"] = (datetime.now(STOCKHOLM) - timedelta(hours=8)).isoformat()
+    publisher.state_path.write_text(json.dumps(state))
+    assert not publisher.publish(mail)["sent"]
+    assert downloads == ["901", "902"]
+
+    # Teacher replaces the PDF on the recent weekly letter -> revised, only it is mailed.
+    recent_attachment_id = "903"
+    recent_pdf = pdf_v2
+    state = json.loads(publisher.state_path.read_text())
+    state["reconciled_at"] = (datetime.now(STOCKHOLM) - timedelta(hours=8)).isoformat()
+    publisher.state_path.write_text(json.dumps(state))
+    assert publisher.publish(mail)["sent"]
+    assert downloads == ["901", "902", "903"]
+    sent_snapshot = mail.send.call_args.args[0]
+    assert len(sent_snapshot["weekly_letters"]) == 1
+    assert sent_snapshot["weekly_letters"][0]["change"] == "revised"
+    assert "Bring helmet Monday" in sent_snapshot["weekly_letters"][0]["text"]
+    # Full local snapshot still retains both letters.
+    assert len(read_snapshot(path)["weekly_letters"]) == 2
+
+
+def test_transient_calendar_attachment_failure_retries_on_next_run(store, fake_hub, tmp_path):
+    path = snapshot_file(tmp_path, store)
+    today = datetime.now(STOCKHOLM).date()
+    pdf_ok = make_pdf("Retry succeeded text")
+    fail_once = True
+
+    def download(request, child):
+        nonlocal fail_once
+        if fail_once:
+            fail_once = False
+            return httpx.Response(503)
+        return httpx.Response(200, content=pdf_ok)
+
+    fake_hub.route(Notifications.PATH, lambda request, child: {"notifications": []})
+    fake_hub.route(News.PATH, lambda request, child: {"items": []})
+    fake_hub.route(Contacts.PATH, lambda request, child: {"groupConfig": []})
+    fake_hub.route(Calendar.PATH, lambda request, child: [{
+        "id": 700, "title": "Veckobrev v.51",
+        "startDateFull": f"{today.isoformat()}T08:00:00",
+        "endDateFull": f"{today.isoformat()}T09:00:00",
+        "isAllDayEvent": False, "hasAttachments": True,
+    }])
+    fake_hub.route(Calendar.ATTACHMENTS_PATH, lambda request, child: [{
+        "fileType": "pdf", "title": "v51.pdf",
+        "url": "/Resources/Resource/Download/999?api=IM2&ModuleType=Calendar&ConnectionId=700",
+    }])
+    fake_hub.route("/Resources/Resource/Download/999", download, method="GET")
+
+    mail = MagicMock(recipient="reader+infomentor@gmail.com")
+    publisher = SchoolPublisher(store, path, child_ids=["first"])
+    assert publisher.publish(mail)["sent"]
+    feed1 = read_snapshot(path)
+    assert feed1["weekly_letters"][0]["attachment_review"] is True
+    assert "Calendar coverage is incomplete." in feed1["attention"][0]
+
+    # Next run retries automatically because calendar_incomplete was True.
+    assert publisher.publish(mail)["sent"]
+    feed2 = read_snapshot(path)
+    assert feed2["weekly_letters"][0]["attachment_review"] is False
+    assert "Retry succeeded text" in feed2["weekly_letters"][0]["text"]
+    assert feed2["attention"] == []
+
+
+def test_contacts_monthly_baseline_privacy_and_changed_only_summary(store, fake_hub, tmp_path):
+    path = snapshot_file(tmp_path, store)
+    groups = [
+        {
+            "id": -1, "title": "Personal", "isStaffGroup": False,
+            "items": [
+                {"id": 1, "name": "Anna Lärare", "email": "", "phone": ""},
+                {"id": 2, "name": "Erik Mentor", "email": "", "phone": ""},
+            ],
+        },
+        {
+            "id": 10, "title": "Skolkontakter", "isStaffGroup": True,
+            "items": [
+                {
+                    "id": 3, "name": "Expeditionen",
+                    "email": "skola@edu.stockholm.se", "phone": "08-508 123 45",
+                },
+                {
+                    "id": 4, "name": "Ada One",
+                    "email": "ada.private@example.com", "phone": "19900101-1234",
+                },
+            ],
+        },
+        {
+            "id": 20, "title": "Klass 3B", "isStaffGroup": False,
+            "items": [
+                {"id": 5, "name": "Synthetic Classmate", "establishmentId": None},
+                {"id": 6, "name": "Ada One", "establishmentId": None},
+            ],
+        },
+    ]
+    pupil_parents = {
+        5: [
+            {
+                "name": "Karin Förälder", "relation": "", "phone": "",
+                "mobile": "0701234567", "address": "",
+                "canViewName": True, "canViewMobile": False, "canEmail": True,
+            },
+            {
+                "name": "", "relation": "", "phone": "", "mobile": "", "address": "",
+                "canViewName": False, "canEmail": False,
+            },
+        ],
+        6: [
+            {
+                "name": "Self Parent", "relation": "", "phone": "",
+                "mobile": "070-999 99 99", "address": "",
+                "canViewName": True, "canViewMobile": True, "canEmail": True,
+            },
+        ],
+    }
+    fake_hub.route(Notifications.PATH, lambda request, child: {"notifications": []})
+    fake_hub.route(News.PATH, lambda request, child: {"items": []})
+    fake_hub.route(Calendar.PATH, lambda request, child: [])
+    fake_hub.route(Contacts.PATH, lambda request, child: {"groupConfig": groups})
+    fake_hub.route(
+        Contacts.PUPIL_PATH,
+        lambda request, child: {
+            "details": {}, "parents": pupil_parents.get(json.loads(request.content)["id"], []),
+        },
+    )
+
+    mail = MagicMock(recipient="reader+infomentor@gmail.com")
+    publisher = SchoolPublisher(store, path, child_ids=["first"])
+
+    # Initial run establishes baseline without change alerts, includes shared classmate parents,
+    # and redacts our own child's name and personnummer.
+    assert publisher.publish(mail)["sent"]
+    feed = read_snapshot(path)
+    assert feed["contacts"]["classes"] == ["Klass 3B"]
+    assert feed["contacts"]["teachers"] == ["Anna Lärare", "Erik Mentor"]
+    assert feed["contacts"]["school_contacts"] == [{
+        "group": "Skolkontakter", "name": "Expeditionen",
+        "email": "skola@edu.stockholm.se", "phone": "08-508 123 45",
+    }]
+    assert feed["contacts"]["classmates"] == [{
+        "class_name": "Klass 3B",
+        "pupil": "Synthetic Classmate",
+        "parents": [{
+            "name": "Karin Förälder", "relation": None,
+            "mobile": "0701234567", "phone": None, "address": None, "can_email": True,
+        }],
+    }]
+    assert "contacts_changes" not in feed
+    assert "Ada One" not in json.dumps(feed)
+    assert "19900101" not in json.dumps(feed)
+    assert mail.send.call_args.kwargs["include_contacts_baseline"] is True
+    baseline_text = render_digest(mail.send.call_args.args[0], include_contacts_baseline=True)
+    assert "Synthetic Classmate: Karin Förälder mobile: 0701234567" in baseline_text
+    assert len(fake_hub.read_by(Contacts.PATH)) == 1
+
+    # Reconciling within 30 days does not re-fetch contacts.
+    state = json.loads(publisher.state_path.read_text())
+    state["reconciled_at"] = (datetime.now(STOCKHOLM) - timedelta(hours=8)).isoformat()
+    publisher.state_path.write_text(json.dumps(state))
+    assert not publisher.publish(mail)["sent"]
+    assert len(fake_hub.read_by(Contacts.PATH)) == 1
+
+    # Monthly refresh (31 days later) with NO changes sends no email.
+    state = json.loads(publisher.state_path.read_text())
+    state["contacts_checked_at"] = (datetime.now(STOCKHOLM) - timedelta(days=31)).isoformat()
+    publisher.state_path.write_text(json.dumps(state))
+    assert not publisher.publish(mail)["sent"]
+    assert len(fake_hub.read_by(Contacts.PATH)) == 2
+
+    # Monthly refresh (31 days later) with a change sends ONE monthly contacts summary.
+    groups[1]["items"].append({
+        "id": 9, "name": "Rektor", "email": "rektor@edu.stockholm.se", "phone": "",
+    })
+    state = json.loads(publisher.state_path.read_text())
+    state["contacts_checked_at"] = (datetime.now(STOCKHOLM) - timedelta(days=31)).isoformat()
+    publisher.state_path.write_text(json.dumps(state))
+    assert publisher.publish(mail)["sent"]
+    sent_snapshot = mail.send.call_args.args[0]
+    assert sent_snapshot["contacts_changes"] == ["Added school contact (Skolkontakter): Rektor"]
+    assert mail.send.call_args.kwargs["include_contacts_baseline"] is False
+
+    # A second change in the same month does not emit a second monthly contacts summary.
+    groups[0]["items"].append({"id": 11, "name": "Ny Lärare", "email": "", "phone": ""})
+    state = json.loads(publisher.state_path.read_text())
+    state["contacts_checked_at"] = (datetime.now(STOCKHOLM) - timedelta(days=31)).isoformat()
+    publisher.state_path.write_text(json.dumps(state))
+    assert not publisher.publish(mail)["sent"]
 
 
 @pytest.mark.parametrize("recipient", ["my-agent@muse.ai", "reader+infomentor@gmail.com"])

@@ -11,6 +11,9 @@ READ_POSTS = {
     "/NotificationApp/NotificationApp/GetNotifications",
     "/Communication/News/GetNewsList",
     "/calendarv2/calendarv2/getentries",
+    "/calendarv2/calendarv2/getattachments",
+    "/classlist/classlist/appData",
+    "/ClassList/classlist/GetPupil",
 }
 PUPIL_SWITCH = re.compile(r"/Account/PupilSwitcher/SwitchPupil/[A-Za-z0-9_-]+")
 ATTACHMENT = re.compile(r"/Resources/Resource/Download/[0-9]+")
@@ -34,7 +37,7 @@ def check_read_request(request: httpx.Request) -> None:
                 if (
                     query.keys() == {"api", "ModuleType", "ConnectionId"}
                     and query["api"] == ["IM2"]
-                    and query["ModuleType"] == ["NewsItem"]
+                    and query["ModuleType"] in (["NewsItem"], ["Calendar"])
                     and len(query["ConnectionId"]) == 1
                 ):
                     return

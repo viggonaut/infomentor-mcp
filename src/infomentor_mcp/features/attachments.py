@@ -15,7 +15,7 @@ from pypdf import PdfReader
 from infomentor_mcp.errors import AuthenticationExpiredError
 from infomentor_mcp.features.image_text import IMAGE_SUFFIXES, ImageOCR, raster_image
 from infomentor_mcp.hub.transport import HUB_ORIGIN, HubTransport
-from infomentor_mcp.models import Attachment, NewsItem
+from infomentor_mcp.models import ALLOWED_ATTACHMENT_MODULES, Attachment, CalendarEntry, NewsItem
 
 # Parser diagnostics can contain document fragments; never log school content.
 logging.getLogger("pypdf").setLevel(logging.CRITICAL)
@@ -40,41 +40,59 @@ class AttachmentReader:
     def __init__(
         self, transport: HubTransport, cache: dict[str, Attachment] | None = None,
         *, ocr: ImageOCR | None = None, allow_pdf: bool = True,
+        max_attachments: int | None = None, max_total_text_chars: int | None = None,
     ) -> None:
         self.transport = transport
         self.cache = {} if cache is None else cache
         self.included: set[str] = set()
-        self.remaining = self.MAX_TOTAL_TEXT_CHARS
+        self.max_attachments = (
+            self.MAX_ATTACHMENTS if max_attachments is None else max_attachments
+        )
+        self.remaining = (
+            self.MAX_TOTAL_TEXT_CHARS
+            if max_total_text_chars is None
+            else max_total_text_chars
+        )
         self.ocr = ocr
         self.allow_pdf = allow_pdf
 
-    def enrich(self, items: list[NewsItem]) -> None:
+    def enrich(
+        self, items: list[NewsItem] | list[CalendarEntry], *, module_type: str = "NewsItem",
+    ) -> None:
         """Replace available attachments of the currently selected pupil's items with text."""
+        if module_type not in ALLOWED_ATTACHMENT_MODULES:
+            raise ValueError("Unsupported attachment module type")
         for item in items:
             for index, attachment in enumerate(item.attachments):
                 if attachment.status != "available":
                     continue
-                if self.remaining <= 0 or (
-                    attachment.id not in self.included
-                    and len(self.included) >= self.MAX_ATTACHMENTS
-                ):
+                if self.remaining <= 0:
                     result = attachment.model_copy(update={"status": "limit_reached"})
-                elif attachment.id in self.cache:
-                    self.included.add(attachment.id)
-                    result = self.cache[attachment.id].model_copy(
-                        deep=True, update={"name": attachment.name},
-                    )
                 else:
-                    self.included.add(attachment.id)
-                    result = self.read(item.id, attachment)
-                    self.cache[attachment.id] = result.model_copy(deep=True)
+                    if attachment.id in self.cache:
+                        result = self.cache[attachment.id].model_copy(
+                            deep=True, update={"name": attachment.name},
+                        )
+                    elif (
+                        attachment.id not in self.included
+                        and len(self.included) >= self.max_attachments
+                    ):
+                        result = attachment.model_copy(update={"status": "limit_reached"})
+                    else:
+                        self.included.add(attachment.id)
+                        result = self.read(item.id, attachment, module_type=module_type)
+                        self.cache[attachment.id] = result.model_copy(deep=True)
                 if result.text:
                     result.truncated |= len(result.text) > self.remaining
                     result.text = result.text[:self.remaining]
                     self.remaining -= len(result.text)
                 item.attachments[index] = result
 
-    def read(self, news_id: str, attachment: Attachment) -> Attachment:
+    def read(
+        self, connection_id: str, attachment: Attachment, *, module_type: str = "NewsItem",
+    ) -> Attachment:
+        if module_type not in ALLOWED_ATTACHMENT_MODULES:
+            raise ValueError("Unsupported attachment module type")
         result = attachment.model_copy(deep=True)
         extension = PurePath(result.name or "").suffix.lower()
         supported = {".docx"} | IMAGE_SUFFIXES
@@ -88,7 +106,7 @@ class AttachmentReader:
         try:
             with self.transport.client.stream(
                 "GET", HUB_ORIGIN + path,
-                params={"api": "IM2", "ModuleType": "NewsItem", "ConnectionId": news_id},
+                params={"api": "IM2", "ModuleType": module_type, "ConnectionId": connection_id},
             ) as response:
                 if response.status_code == 401 or response.is_redirect:
                     raise AuthenticationExpiredError("Attachment request requires authentication.")

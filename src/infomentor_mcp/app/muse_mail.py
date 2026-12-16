@@ -48,7 +48,9 @@ class MuseMail:
             raise ValueError("Invalid digest mail configuration.")
         return mail
 
-    def send(self, snapshot: dict, fingerprint: str) -> None:
+    def send(
+        self, snapshot: dict, fingerprint: str, *, include_contacts_baseline: bool = False,
+    ) -> None:
         password = keyring.get_password(KEYRING_SERVICE, f"{self.host}/{self.username}")
         if not password:
             raise ValueError("The digest SMTP password is missing from the OS keyring.")
@@ -59,7 +61,9 @@ class MuseMail:
         day = snapshot["checked_at"][:10]
         sender_domain = self.sender.rsplit("@", 1)[1]
         email["Message-ID"] = f"<infomentor-{day}-{fingerprint[:20]}@{sender_domain}>"
-        email.set_content(render_digest(snapshot))
+        email.set_content(
+            render_digest(snapshot, include_contacts_baseline=include_contacts_baseline)
+        )
         context = ssl.create_default_context()
         connection = (
             smtplib.SMTP(self.host, self.port, timeout=20)
